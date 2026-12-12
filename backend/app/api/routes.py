@@ -17,6 +17,7 @@ from app import __version__
 from app.api import schemas as s
 from app.api.errors import ApiError
 from app.api.ratelimit import upload_limiter
+from app.auth import AuthError, issue_session, verify_google_credential
 from app.config import get_settings
 from app.db import get_db
 from app.llm.prompts import PROMPT_VERSION
@@ -76,9 +77,19 @@ def health(db: Session = Depends(get_db)):
     body = {"status": "ok" if database == "ok" else "degraded", "version": __version__, "database": database,
             "environment": settings.app_env, "gemini_configured": settings.gemini_configured,
             "model": settings.gemini_model, "prompt_version": PROMPT_VERSION, "storage": settings.storage_backend,
-            "worker": settings.worker_mode, "access_code_required": bool(settings.demo_access_code),
+            "worker": settings.worker_mode, "sign_in_required": bool(settings.google_client_id),
+            "google_client_id": settings.google_client_id,
             "max_upload_mb": settings.max_upload_mb, "max_pdf_pages": settings.max_pdf_pages}
     return JSONResponse(body, status_code=200 if database == "ok" else 503)
+
+
+@router.post("/auth/google")
+def sign_in_with_google(body: s.GoogleSignIn):
+    try:
+        user = verify_google_credential(body.credential)
+    except AuthError as exc:
+        raise ApiError(401, "sign_in_failed", str(exc)) from exc
+    return {"token": issue_session(user), "user": user}
 
 
 @router.post("/receipts", status_code=202, response_model=s.UploadOut)

@@ -174,7 +174,8 @@ export interface Health {
   prompt_version: string;
   storage: string;
   worker: string;
-  access_code_required: boolean;
+  sign_in_required: boolean;
+  google_client_id: string | null;
   max_upload_mb: number;
   max_pdf_pages: number;
 }

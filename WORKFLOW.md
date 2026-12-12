@@ -355,8 +355,9 @@ frontend on Vercel with `VITE_API_BASE_URL`, `FRONTEND_ORIGIN` for CORS, receipt
 
 * The Gemini key exists only in the backend environment. The browser talks to our API only; `VITE_*` values are
   public by design and the only one used is the API URL.
-* Optional `DEMO_ACCESS_CODE`: compared in constant time; required on every `/api` route except `/api/health`.
-  It is a shared secret for a demo, **not user authentication**.
+* Optional Google sign-in (`GOOGLE_CLIENT_ID`): `app/auth.py` verifies the Google ID token once (signature, issuer,
+  audience, expiry, verified email) and issues a 7-day HMAC-signed session token, required as a bearer token on every
+  `/api` route except `/api/health` and `/api/auth/google`. Receipts are shared, not separated per user.
 * Upload limits, content sniffing, decompression-bomb guard, PDF page cap, per-IP upload rate limit, daily model-call
   cap.
 * The original file is served with `nosniff`, `Content-Disposition: inline`, and a sandboxing CSP.

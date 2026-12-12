@@ -20,8 +20,10 @@ services:
         value: gemini-3.5-flash-lite
       - key: FRONTEND_ORIGIN
         sync: false
-      - key: DEMO_ACCESS_CODE
+      - key: GOOGLE_CLIENT_ID
         sync: false
+      - key: SESSION_SECRET
+        generateValue: true
       - key: STORAGE_BACKEND
         value: database
       - key: WORKER_MODE

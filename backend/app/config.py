@@ -25,9 +25,11 @@ class Settings(BaseSettings):
     extraction_passes: int = Field(default=1, ge=1, le=2)
     daily_model_call_limit: int = Field(default=500, ge=0)
 
-    # Browser access
+    # Browser access. Google sign-in is required when GOOGLE_CLIENT_ID is set.
     frontend_origin: str = "http://localhost:5173"
-    demo_access_code: str | None = None
+    google_client_id: str | None = None
+    session_secret: str | None = None
+    session_days: int = Field(default=7, ge=1, le=90)
 
     # Uploads and storage
     storage_backend: Literal["database", "local"] = "database"

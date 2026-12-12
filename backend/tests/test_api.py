@@ -279,31 +279,70 @@ def test_csv_formula_injection_is_neutralised(client):
     assert "'=HYPERLINK" in client.get("/api/expenses/export.csv").text
 
 
-def test_access_code_gate(client, settings_override):
+GOOGLE_USER = {"sub": "1234", "email": "reviewer@example.com", "name": "Reviewer", "picture": None}
+
+
+def test_google_sign_in_gate(client, settings_override, monkeypatch):
+    from app import auth
+    from app.api import routes
     from app.main import create_app
     from fastapi.testclient import TestClient
 
-    settings_override(demo_access_code="letmein")
+    settings_override(google_client_id="client.apps.googleusercontent.com")
+    monkeypatch.setattr(routes, "verify_google_credential", lambda credential: dict(GOOGLE_USER))
     with TestClient(create_app(start_worker=False)) as gated:
-        assert gated.get("/api/health").status_code == 200
+        health = gated.get("/api/health").json()
+        assert health["sign_in_required"] and health["google_client_id"] == "client.apps.googleusercontent.com"
         denied = gated.get("/api/receipts")
-        assert denied.status_code == 401 and denied.json()["error"]["code"] == "access_code_required"
-        assert gated.get("/api/receipts", headers={"X-Access-Code": "letmein"}).status_code == 200
+        assert denied.status_code == 401 and denied.json()["error"]["code"] == "sign_in_required"
+        assert gated.get("/api/receipts", headers={"Authorization": "Bearer forged.token"}).status_code == 401
+        signed_in = gated.post("/api/auth/google", json={"credential": "x" * 40}).json()
+        assert signed_in["user"]["email"] == "reviewer@example.com"
+        ok = gated.get("/api/receipts", headers={"Authorization": f"Bearer {signed_in['token']}"})
+        assert ok.status_code == 200
+    assert auth.read_session(signed_in["token"])["sub"] == "1234"
+    assert auth.read_session(signed_in["token"][:-2] + "AA") is None
 
 
-def test_access_code_rejection_is_readable_cross_origin(client, settings_override):
+def test_expired_session_is_rejected(client):
+    import base64
+    import json
+
+    from app import auth
+
+    stale = base64.urlsafe_b64encode(json.dumps({**GOOGLE_USER, "exp": 1}).encode()).rstrip(b"=").decode()
+    assert auth.read_session(f"{stale}.{auth._sign(stale)}") is None
+    assert auth.read_session(auth.issue_session(GOOGLE_USER)) is not None
+
+
+def test_failed_google_sign_in_is_a_readable_401(client, settings_override, monkeypatch):
+    from app.api import routes
+    from app.auth import AuthError
+
+    def reject(credential):
+        raise AuthError("Google did not accept that sign-in. Try again.")
+
+    settings_override(google_client_id="client.apps.googleusercontent.com")
+    monkeypatch.setattr(routes, "verify_google_credential", reject)
+    res = client.post("/api/auth/google", json={"credential": "x" * 40})
+    assert res.status_code == 401 and res.json()["error"]["code"] == "sign_in_failed"
+
+
+def test_sign_in_rejection_is_readable_cross_origin(client, settings_override):
     """Regression: the 401 must carry CORS headers, or a browser on another origin sees only a network error
-    and never shows the access-code screen."""
+    and never shows the sign-in screen."""
+    from app import auth
     from app.main import create_app
     from fastapi.testclient import TestClient
 
     origin = "https://frontend.example"
-    settings_override(demo_access_code="letmein", frontend_origin=origin)
+    settings_override(google_client_id="client.apps.googleusercontent.com", frontend_origin=origin)
+    token = auth.issue_session(GOOGLE_USER)
     with TestClient(create_app(start_worker=False)) as gated:
         denied = gated.get("/api/receipts", headers={"Origin": origin})
         assert denied.status_code == 401
         assert denied.headers.get("access-control-allow-origin") == origin
-        too_big = gated.post("/api/receipts", headers={"Origin": origin, "X-Access-Code": "letmein",
+        too_big = gated.post("/api/receipts", headers={"Origin": origin, "Authorization": f"Bearer {token}",
                                                        "Content-Length": str(500 * 1024 * 1024)}, content=b"x")
         assert too_big.status_code == 413
         assert too_big.headers.get("access-control-allow-origin") == origin

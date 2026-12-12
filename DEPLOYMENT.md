@@ -38,10 +38,11 @@ Target architecture (the simplest one that fits the code as written):
 |---|---|---|---|
 | `APP_ENV` | yes | `production` | Disables `/docs`, enables JSON logs |
 | `DATABASE_URL` | yes | `postgresql://user:pass@ep-xxx.neon.tech/neondb?sslmode=require` | `postgres://` and `postgresql://` are rewritten to the psycopg driver |
-| `GEMINI_API_KEY` | yes | — | Secret. Never put it in the frontend |
+| `GEMINI_API_KEY` | yes | — | Secret. Never put it in the frontend. Use a key from a Google Cloud project used by no other app: the free quota is per project |
 | `GEMINI_MODEL` | no | `gemini-3.5-flash-lite` | Any vision model your key can use (`/api/health` shows the active one) |
 | `FRONTEND_ORIGIN` | yes | `https://your-app.vercel.app` | Exact origin(s), comma-separated, no trailing slash. Drives CORS |
-| `DEMO_ACCESS_CODE` | recommended | a long random string | When set, every API call needs the code (entered once in the browser) |
+| `GOOGLE_CLIENT_ID` | recommended | `1234-abc.apps.googleusercontent.com` | When set, every API call needs a Google sign-in (see section 4a) |
+| `SESSION_SECRET` | with sign-in | a long random string | Signs session tokens; the Blueprint generates one. Changing it signs everyone out |
 | `STORAGE_BACKEND` | no | `database` | Keep `database` on Render: its disk is wiped on every deploy |
 | `WORKER_MODE` | no | `inline` | `off` only if you run `python -m app.worker` as a separate service |
 | `DAILY_MODEL_CALL_LIMIT` | no | `15` | Hard stop on Gemini calls per UTC day (wallet guard) |
@@ -70,11 +71,24 @@ cd backend
 DATABASE_URL="postgresql://...neon.tech/neondb?sslmode=require" .venv/bin/python -m alembic upgrade head
 ```
 
+## 4a. Google sign-in (optional, recommended for a public demo)
+
+1. [Google Cloud console](https://console.cloud.google.com/) → create or pick a project → **APIs & Services →
+   OAuth consent screen**: External, app name, your email. Publish it (testing mode only lets listed test users in).
+2. **Credentials → Create credentials → OAuth client ID → Web application.** Under *Authorized JavaScript
+   origins* add your Vercel URL (e.g. `https://ai-expense-tracker-eta-sandy.vercel.app`) and
+   `http://localhost:5173` for local work. No redirect URI is needed.
+3. Copy the client ID into `GOOGLE_CLIENT_ID` on Render. It is public, not a secret; the frontend reads it from
+   `/api/health`, so Vercel needs no new variable.
+
+Only the email, name and picture from the Google account are used, and nothing is stored in the database. Receipts
+are not separated per user: everyone who signs in sees the same receipts.
+
 ## 4. Deploy the backend (Render)
 
 **Option A — Blueprint (recommended):** Render dashboard → **New → Blueprint** → select the repository.
 Render reads `render.yaml` (Docker runtime, root `backend/`, health check `/api/health`, free plan). Fill in the
-variables marked `sync: false` (`DATABASE_URL`, `GEMINI_API_KEY`, `FRONTEND_ORIGIN`, `DEMO_ACCESS_CODE`).
+variables marked `sync: false` (`DATABASE_URL`, `GEMINI_API_KEY`, `FRONTEND_ORIGIN`, `GOOGLE_CLIENT_ID`).
 
 **Option B — manual:** New → Web Service → repository → *Root Directory* `backend`, *Runtime* Docker,
 *Health Check Path* `/api/health`, then add the variables from section 2.
@@ -118,14 +132,16 @@ volumes, add an S3-compatible backend (e.g. Cloudflare R2) behind the `Storage` 
 
 ## 8. Smoke test after deploying
 
+With `GOOGLE_CLIENT_ID` unset (as below). With sign-in on, run these from the browser instead, or add
+`-H "Authorization: Bearer <token>"` using the token from the browser's localStorage.
+
 ```bash
 API=https://<service>.onrender.com
-CODE=<your DEMO_ACCESS_CODE>
 curl -s $API/api/health
-curl -s -H "X-Access-Code: $CODE" -F "file=@evaluation/dataset/files/r001.jpg" $API/api/receipts
+curl -s -F "file=@evaluation/dataset/files/r001.jpg" $API/api/receipts
 # -> 202 {"receipt": {"id": "...", "status": "queued"}, ...}
-curl -s -H "X-Access-Code: $CODE" $API/api/receipts/<id>      # after a few seconds: "needs_review"
-curl -s -H "X-Access-Code: $CODE" $API/api/model-calls        # one "success" row with token counts
+curl -s $API/api/receipts/<id>      # after a few seconds: "needs_review"
+curl -s $API/api/model-calls        # one "success" row with token counts
 ```
 
 Then in the browser: open the Vercel URL → enter the access code → Upload → open the receipt → approve →
@@ -144,7 +160,8 @@ check that it appears under Expenses and on the Dashboard.
 | `model_not_found` | `GEMINI_MODEL` not available to the key | Use a model listed by the API for your key |
 | `rate_limited` | Free-tier per-minute or daily quota | Wait, lower usage, or enable billing |
 | `daily_limit_reached` | `DAILY_MODEL_CALL_LIMIT` hit | Intended wallet guard; raise it deliberately |
-| Every page asks for an access code | `DEMO_ACCESS_CODE` is set (by design) | Enter it; it is stored in the browser's localStorage |
+| Every page asks you to sign in | `GOOGLE_CLIENT_ID` is set (by design) | Sign in with Google; the session lasts 7 days |
+| Google button says the origin is not allowed | The site URL is missing from *Authorized JavaScript origins* | Add it to the OAuth client (exact URL, no trailing slash) |
 | 404 on refresh of `/receipts/...` on Vercel | SPA rewrites missing | Keep `frontend/vercel.json` and Root Directory `frontend` |
 
 ## 10. Redeploying

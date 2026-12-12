@@ -19,6 +19,10 @@ def _dec(value: Decimal | None) -> str | None:
     return format(Decimal(value).normalize(), "f")
 
 
+class GoogleSignIn(BaseModel):
+    credential: str = Field(min_length=20, max_length=8192)
+
+
 class ReceiptSummary(BaseModel):
     id: str
     original_filename: str

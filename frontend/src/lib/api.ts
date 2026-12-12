@@ -8,7 +8,7 @@ import type {
  * the Gemini key lives on the server and never reaches the browser.
  */
 export const API_BASE = (import.meta.env.VITE_API_BASE_URL ?? "").replace(/\/$/, "");
-const ACCESS_KEY = "expense-scanner.access-code";
+const SESSION_KEY = "expense-scanner.session";
 
 export class ApiError extends Error {
   status: number;
@@ -23,27 +23,40 @@ export class ApiError extends Error {
   }
 }
 
-export function getAccessCode(): string | null {
+export interface SessionUser {
+  sub: string;
+  email: string;
+  name: string;
+  picture: string | null;
+}
+
+export interface Session {
+  token: string;
+  user: SessionUser;
+}
+
+export function getSession(): Session | null {
   try {
-    return localStorage.getItem(ACCESS_KEY);
+    const raw = localStorage.getItem(SESSION_KEY);
+    return raw ? (JSON.parse(raw) as Session) : null;
   } catch {
     return null;
   }
 }
 
-export function setAccessCode(code: string | null) {
+export function setSession(session: Session | null) {
   try {
-    if (code) localStorage.setItem(ACCESS_KEY, code);
-    else localStorage.removeItem(ACCESS_KEY);
+    if (session) localStorage.setItem(SESSION_KEY, JSON.stringify(session));
+    else localStorage.removeItem(SESSION_KEY);
   } catch {
-    /* storage unavailable: the code is simply not remembered */
+    /* storage unavailable: the session lasts until the page is closed */
   }
 }
 
 function headers(extra?: HeadersInit): Headers {
   const h = new Headers(extra);
-  const code = getAccessCode();
-  if (code) h.set("X-Access-Code", code);
+  const session = getSession();
+  if (session) h.set("Authorization", `Bearer ${session.token}`);
   return h;
 }
 
@@ -100,8 +113,8 @@ export function uploadReceipt(file: File, idempotencyKey: string, onProgress?: (
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open("POST", `${API_BASE}/api/receipts`);
-    const code = getAccessCode();
-    if (code) xhr.setRequestHeader("X-Access-Code", code);
+    const session = getSession();
+    if (session) xhr.setRequestHeader("Authorization", `Bearer ${session.token}`);
     // One key per selected file: a double-submit or retry of the same selection never creates two receipts.
     xhr.setRequestHeader("Idempotency-Key", idempotencyKey);
     xhr.upload.onprogress = (event) => {
@@ -133,6 +146,7 @@ async function fetchBlob(path: string): Promise<Blob> {
 
 export const api = {
   health: () => request<Health>("/api/health"),
+  signInWithGoogle: (credential: string) => request<Session>("/api/auth/google", json("POST", { credential })),
   dashboard: () => request<Dashboard>("/api/dashboard"),
   receipts: (query: ReceiptQuery) => request<Paged<ReceiptSummary>>(`/api/receipts${qs(query)}`),
   reviewQueue: () => request<Paged<ReceiptSummary>>("/api/review-queue"),

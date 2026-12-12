@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hmac
 import logging
 import time
 import uuid
@@ -13,13 +12,14 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app import __version__
+from app.auth import bearer_user
 from app.api.errors import install_error_handlers
 from app.api.routes import router
 from app.config import get_settings
 from app.logging_config import configure_logging
 
 log = logging.getLogger("app")
-OPEN_PATHS = {"/api/health", "/", "/docs", "/openapi.json"}
+OPEN_PATHS = {"/api/health", "/api/auth/google", "/", "/docs", "/openapi.json"}
 
 
 def create_app(start_worker: bool | None = None) -> FastAPI:
@@ -49,15 +49,15 @@ def create_app(start_worker: bool | None = None) -> FastAPI:
     async def request_context(request: Request, call_next):
         request_id = request.headers.get("x-request-id") or uuid.uuid4().hex[:16]
         started = time.perf_counter()
-        code = settings.demo_access_code
-        if (code and request.method != "OPTIONS" and request.url.path.startswith("/api")
+        if (settings.google_client_id and request.method != "OPTIONS" and request.url.path.startswith("/api")
                 and request.url.path not in OPEN_PATHS):
-            supplied = request.headers.get("x-access-code", "")
-            if not hmac.compare_digest(supplied.encode(), code.encode()):
-                return JSONResponse({"error": {"code": "access_code_required",
-                                               "message": "Enter the demo access code to use this deployment.",
+            user = bearer_user(request.headers.get("authorization"))
+            if user is None:
+                return JSONResponse({"error": {"code": "sign_in_required",
+                                               "message": "Sign in with Google to use this deployment.",
                                                "details": None}}, status_code=401,
                                     headers={"X-Request-Id": request_id})
+            request.state.user = user
         content_length = request.headers.get("content-length")
         if content_length and content_length.isdigit() and int(content_length) > settings.max_upload_bytes + 64_000:
             return JSONResponse({"error": {"code": "file_too_large", "message":
@@ -71,11 +71,11 @@ def create_app(start_worker: bool | None = None) -> FastAPI:
                                        "duration_ms": round((time.perf_counter() - started) * 1000)})
         return response
 
-    # Added last so it is the outermost layer: responses produced by request_context itself (401 access code,
+    # Added last so it is the outermost layer: responses produced by request_context itself (401 sign-in required,
     # 413 too large) must carry CORS headers too, or the browser hides them as a generic network error.
     app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins, allow_credentials=False,
                        allow_methods=["GET", "POST", "PATCH", "PUT"],
-                       allow_headers=["Content-Type", "Idempotency-Key", "X-Access-Code", "X-Request-Id"],
+                       allow_headers=["Content-Type", "Idempotency-Key", "Authorization", "X-Request-Id"],
                        expose_headers=["X-Request-Id", "Content-Disposition"], max_age=600)
 
     app.include_router(router)
