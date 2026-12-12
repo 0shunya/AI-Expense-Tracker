@@ -75,6 +75,9 @@ class Receipt(Base):
         CheckConstraint(_in("duplicate_status", DuplicateStatus), name="ck_receipts_duplicate_status"),
         CheckConstraint("currency IS NULL OR (length(currency) = 3 AND upper(currency) = currency)", name="ck_receipts_currency"),
         CheckConstraint("size_bytes > 0", name="ck_receipts_size"),
+        UniqueConstraint("owner_id", "sha256", name="uq_receipts_owner_sha256"),
+        UniqueConstraint("owner_id", "idempotency_key", name="uq_receipts_owner_idempotency"),
+        Index("ix_receipts_owner_created", "owner_id", "created_at"),
         Index("ix_receipts_status_created", "status", "created_at"),
         Index("ix_receipts_dup_lookup", "currency", "total_minor", "receipt_date"),
         Index("ix_receipts_merchant", "merchant"),
@@ -82,14 +85,16 @@ class Receipt(Base):
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    # Google account id of the uploader; '' when sign-in is off. Every API read and write is scoped to it.
+    owner_id: Mapped[str] = mapped_column(String(64), default="", server_default="")
     original_filename: Mapped[str] = mapped_column(String(255))
     content_type: Mapped[str] = mapped_column(String(64))
     size_bytes: Mapped[int] = mapped_column(Integer)
     page_count: Mapped[int | None] = mapped_column(Integer)
-    sha256: Mapped[str] = mapped_column(String(64), unique=True)
+    sha256: Mapped[str] = mapped_column(String(64))
     storage_backend: Mapped[str] = mapped_column(String(16))
     storage_key: Mapped[str] = mapped_column(String(128))
-    idempotency_key: Mapped[str | None] = mapped_column(String(128), unique=True)
+    idempotency_key: Mapped[str | None] = mapped_column(String(128))
 
     status: Mapped[str] = mapped_column(String(16), default=ReceiptStatus.queued.value)
     error_code: Mapped[str | None] = mapped_column(String(64))

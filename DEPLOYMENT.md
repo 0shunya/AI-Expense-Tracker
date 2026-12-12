@@ -81,8 +81,9 @@ DATABASE_URL="postgresql://...neon.tech/neondb?sslmode=require" .venv/bin/python
 3. Copy the client ID into `GOOGLE_CLIENT_ID` on Render. It is public, not a secret; the frontend reads it from
    `/api/health`, so Vercel needs no new variable.
 
-Only the email, name and picture from the Google account are used, and nothing is stored in the database. Receipts
-are not separated per user: everyone who signs in sees the same receipts.
+Only the email, name and picture from the Google account are used. Each receipt stores the uploader's Google account
+id (`owner_id`, migration `0002`), and every API call sees only the signed-in account's receipts, expenses, dashboard and
+model calls. Receipts uploaded before sign-in was turned on keep an empty owner and are hidden from signed-in users.
 
 ## 4. Deploy the backend (Render)
 

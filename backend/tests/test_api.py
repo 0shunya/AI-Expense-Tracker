@@ -348,6 +348,45 @@ def test_sign_in_rejection_is_readable_cross_origin(client, settings_override):
         assert too_big.headers.get("access-control-allow-origin") == origin
 
 
+def test_each_google_account_sees_only_its_own_receipts(client, settings_override):
+    """Receipts, the review queue, expenses, the dashboard and model calls are scoped to the signed-in account,
+    and the same file uploaded by two people is two receipts, not an 'exact duplicate' of someone else's."""
+    from app import auth
+    from app.main import create_app
+    from fastapi.testclient import TestClient
+
+    settings_override(google_client_id="client.apps.googleusercontent.com")
+    alice = {"Authorization": "Bearer " + auth.issue_session({**GOOGLE_USER, "sub": "alice"})}
+    bob = {"Authorization": "Bearer " + auth.issue_session({**GOOGLE_USER, "sub": "bob"})}
+    with TestClient(create_app(start_worker=False)) as c:
+        data = image_bytes(text="shared receipt")
+        first = upload(c, data, headers=alice)
+        assert first.status_code == 202, first.text
+        rid = first.json()["receipt"]["id"]
+        process(response(reply()))
+        assert c.post(f"/api/receipts/{rid}/approve", json={}, headers=alice).status_code == 200
+
+        # Bob sees none of it and cannot reach it by id.
+        assert c.get("/api/receipts", headers=bob).json()["total"] == 0
+        assert c.get(f"/api/receipts/{rid}", headers=bob).status_code == 404
+        assert c.get(f"/api/receipts/{rid}/file", headers=bob).status_code == 404
+        assert c.post(f"/api/receipts/{rid}/reject", json={}, headers=bob).status_code == 404
+        assert c.get("/api/expenses", headers=bob).json()["items"] == []
+        assert c.get("/api/expenses/export.csv", headers=bob).text.count("\n") == 1  # header only
+        assert c.get("/api/dashboard", headers=bob).json()["total_receipts"] == 0
+        assert c.get("/api/model-calls", headers=bob).json()["items"] == []
+
+        # The same bytes from Bob are his own new receipt.
+        second = upload(c, data, headers=bob)
+        assert second.status_code == 202 and second.json()["receipt"]["id"] != rid
+
+        # Alice still sees exactly hers.
+        mine = c.get("/api/receipts", headers=alice).json()
+        assert mine["total"] == 1 and mine["items"][0]["id"] == rid
+        assert len(c.get("/api/expenses", headers=alice).json()["items"]) == 1
+        assert c.get("/api/model-calls", headers=alice).json()["items"]
+
+
 def test_upload_rate_limit(client, settings_override):
     settings_override(uploads_per_hour_per_client="2")
     assert upload(client, image_bytes(text="1")).status_code == 202

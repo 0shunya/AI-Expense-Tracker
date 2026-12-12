@@ -64,6 +64,7 @@ def find_receipt_duplicates(db: Session, receipt: Receipt) -> list[DuplicateMatc
         return []
     rows = db.scalars(select(Receipt).where(
         Receipt.id != receipt.id,
+        Receipt.owner_id == receipt.owner_id,
         Receipt.status.in_([ReceiptStatus.needs_review.value, ReceiptStatus.approved.value]),
         Receipt.duplicate_status != DuplicateStatus.confirmed.value,
         or_(*conditions),

@@ -62,23 +62,25 @@ class IngestResult:
     duplicate_of: Receipt | None = None
 
 
-def ingest_upload(db: Session, data: bytes, filename: str | None, idempotency_key: str | None = None) -> IngestResult:
-    """Validate, deduplicate by content hash, store and queue an upload. Raises UploadRejected."""
+def ingest_upload(db: Session, data: bytes, filename: str | None, idempotency_key: str | None = None,
+                  owner_id: str = "") -> IngestResult:
+    """Validate, deduplicate by content hash (per owner), store and queue an upload. Raises UploadRejected."""
     settings = get_settings()
     if idempotency_key:
-        existing = db.scalar(select(Receipt).where(Receipt.idempotency_key == idempotency_key))
+        existing = db.scalar(select(Receipt).where(Receipt.owner_id == owner_id,
+                                                   Receipt.idempotency_key == idempotency_key))
         if existing is not None:
             return IngestResult(existing, created=False)
     info = inspect_upload(data, max_bytes=settings.max_upload_bytes, max_pdf_pages=settings.max_pdf_pages)
     digest = hashlib.sha256(data).hexdigest()
-    existing = db.scalar(select(Receipt).where(Receipt.sha256 == digest))
+    existing = db.scalar(select(Receipt).where(Receipt.owner_id == owner_id, Receipt.sha256 == digest))
     if existing is not None:
         # Exact duplicate: same bytes. Never stored or sent to the model twice.
         return IngestResult(existing, created=False, duplicate_of=existing)
     storage = get_storage()
     safe_name = (filename or "receipt").replace("\\", "/").rsplit("/", 1)[-1][:200] or "receipt"
     key = storage.save(db, data, info.content_type)
-    receipt = Receipt(original_filename=safe_name, content_type=info.content_type, size_bytes=len(data),
+    receipt = Receipt(owner_id=owner_id, original_filename=safe_name, content_type=info.content_type, size_bytes=len(data),
                       page_count=info.page_count, sha256=digest, storage_backend=storage.name, storage_key=key,
                       idempotency_key=idempotency_key, status=ReceiptStatus.queued.value,
                       review_reasons=[], duplicate_reasons=[])
@@ -90,8 +92,8 @@ def ingest_upload(db: Session, data: bytes, filename: str | None, idempotency_ke
         db.rollback()
         if storage.name == "local":
             storage.delete(db, key)
-        winner = db.scalar(select(Receipt).where(or_(Receipt.sha256 == digest,
-                                                     Receipt.idempotency_key == idempotency_key)))
+        winner = db.scalar(select(Receipt).where(Receipt.owner_id == owner_id,
+                                                 or_(Receipt.sha256 == digest, Receipt.idempotency_key == idempotency_key)))
         if winner is None:
             raise
         return IngestResult(winner, created=False, duplicate_of=winner if winner.sha256 == digest else None)

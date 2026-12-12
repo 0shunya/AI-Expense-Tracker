@@ -236,14 +236,14 @@ against a fresh database; it has not been deployed to a public URL.
 ## Security
 
 The Gemini key is only in the server environment. Uploads are validated by content with size, pixel and page limits; there
-is a per-IP upload limit and a daily model-call cap; an optional shared access code protects a public demo. Images are
+is a per-IP upload limit and a daily model-call cap; optional Google sign-in protects a public demo, and each account sees only its own receipts. Images are
 re-encoded before leaving the server (EXIF/GPS stripped); logs contain metadata only; CSV export is formula-injection safe.
 On Gemini's free tier Google may use inputs to improve its products, so do not process real personal receipts with a
 free-tier key.
 
 ## Limitations
 
-* No user accounts or per-user isolation; the access code is a demo gate, not authentication.
+* Sign-in is Google only; there are no roles or shared team workspaces.
 * The evaluation set is synthetic printed text: no handwriting, no real thermal-paper photos. Its numbers are not a
   real-world accuracy claim.
 * Worker runs inside the web process; no object-storage backend; in-memory rate limiter; no cost tracking (tokens only).
@@ -251,7 +251,7 @@ free-tier key.
 
 ## Future improvements
 
-Authentication and per-user data; a separate worker service and S3/R2 storage; exporting reviewer corrections as new
+Team workspaces with roles; a separate worker service and S3/R2 storage; exporting reviewer corrections as new
 evaluation cases; a price table for per-receipt cost; locale-aware date parsing; an OCR cross-check; a model router that
 escalates only flagged receipts to a stronger model; a small consented real-receipt test set.
 

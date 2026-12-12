@@ -38,7 +38,7 @@ Layers and where they live:
 | HTTP routes (thin) | `backend/app/api/routes.py`, DTOs in `backend/app/api/schemas.py`, errors in `api/errors.py` |
 | App factory, CORS, access code, request logging | `backend/app/main.py`, `backend/app/logging_config.py` |
 | Config (env vars) | `backend/app/config.py` |
-| ORM models / migrations | `backend/app/models.py`, `backend/migrations/versions/0001_initial_schema.py` |
+| ORM models / migrations | `backend/app/models.py`, `backend/migrations/versions/` (`0001` schema, `0002` receipt owner) |
 | Upload validation, preprocessing | `backend/app/services/files.py` |
 | Storage of originals | `backend/app/services/storage.py` |
 | Model-facing schema, prompt, provider, gateway | `backend/app/llm/schema.py`, `prompts.py`, `providers.py`, `gateway.py` |
@@ -266,7 +266,7 @@ erDiagram
     receipts ||--|| stored_files : "storage_key (database backend)"
 ```
 
-Rules the database enforces (migration `0001`): `UNIQUE(sha256)`, `UNIQUE(idempotency_key)`, `UNIQUE(receipt_id)`
+Rules the database enforces (migrations `0001`, `0002`): `UNIQUE(owner_id, sha256)`, `UNIQUE(owner_id, idempotency_key)`, `UNIQUE(receipt_id)`
 on `expenses`, `UNIQUE(extraction_id, name)` on fields, `UNIQUE(receipt_id, version)` on extractions, CHECK
 constraints on every status/enum column, currency is 3 upper-case letters, `expenses.total_minor >= 0` (refunds use
 `kind='refund'`), `size_bytes > 0`. Indexes: `(status, created_at)` for the queue, `(currency, total_minor,
@@ -357,7 +357,8 @@ frontend on Vercel with `VITE_API_BASE_URL`, `FRONTEND_ORIGIN` for CORS, receipt
   public by design and the only one used is the API URL.
 * Optional Google sign-in (`GOOGLE_CLIENT_ID`): `app/auth.py` verifies the Google ID token once (signature, issuer,
   audience, expiry, verified email) and issues a 7-day HMAC-signed session token, required as a bearer token on every
-  `/api` route except `/api/health` and `/api/auth/google`. Receipts are shared, not separated per user.
+  `/api` route except `/api/health` and `/api/auth/google`. Every query is scoped to the account's `owner_id`
+  (`current_owner` in `routes.py`); another account's receipt id returns 404.
 * Upload limits, content sniffing, decompression-bomb guard, PDF page cap, per-IP upload rate limit, daily model-call
   cap.
 * The original file is served with `nosniff`, `Content-Disposition: inline`, and a sandboxing CSP.

@@ -31,12 +31,18 @@ from app.services.storage import StorageError, get_storage
 router = APIRouter(prefix="/api")
 
 
-def _load(db: Session, receipt_id: str) -> Receipt:
+def current_owner(request: Request) -> str:
+    """The signed-in Google account id; '' when sign-in is off (local use). Every query is scoped to it."""
+    user = getattr(request.state, "user", None)
+    return user["sub"] if user else ""
+
+
+def _load(db: Session, receipt_id: str, owner: str) -> Receipt:
     try:
         key = uuid.UUID(receipt_id)
     except ValueError as exc:
         raise ApiError(404, "not_found", "Receipt not found.") from exc
-    receipt = db.scalar(select(Receipt).where(Receipt.id == key).options(
+    receipt = db.scalar(select(Receipt).where(Receipt.id == key, Receipt.owner_id == owner).options(
         selectinload(Receipt.current_extraction).selectinload(Extraction.fields),
         selectinload(Receipt.current_extraction).selectinload(Extraction.line_items),
         selectinload(Receipt.current_extraction).selectinload(Extraction.checks),
@@ -54,8 +60,8 @@ def _detail(db: Session, receipt: Receipt) -> s.ReceiptDetail:
     return s.detail(receipt, duplicate_of, list(calls))
 
 
-def _act(db: Session, receipt_id: str, action) -> s.ReceiptDetail:
-    receipt = _load(db, receipt_id)
+def _act(db: Session, receipt_id: str, owner: str, action) -> s.ReceiptDetail:
+    receipt = _load(db, receipt_id, owner)
     try:
         action(receipt)
         db.commit()
@@ -63,7 +69,7 @@ def _act(db: Session, receipt_id: str, action) -> s.ReceiptDetail:
         db.rollback()
         raise ApiError(exc.status_code, exc.code, exc.message, exc.details) from exc
     db.expire_all()
-    return _detail(db, _load(db, receipt_id))
+    return _detail(db, _load(db, receipt_id, owner))
 
 
 @router.get("/health")
@@ -95,13 +101,13 @@ def sign_in_with_google(body: s.GoogleSignIn):
 @router.post("/receipts", status_code=202, response_model=s.UploadOut)
 async def upload_receipt(request: Request, file: UploadFile = File(...),
                          idempotency_key: str | None = Header(default=None, max_length=128),
-                         db: Session = Depends(get_db)):
+                         owner: str = Depends(current_owner), db: Session = Depends(get_db)):
     settings = get_settings()
     upload_limiter.check(request)
     data = await file.read(settings.max_upload_bytes + 1)
     await file.close()
     try:
-        result = ingest_upload(db, data, file.filename, idempotency_key)
+        result = ingest_upload(db, data, file.filename, idempotency_key, owner_id=owner)
     except UploadRejected as exc:
         raise ApiError(exc.status_code, exc.code, exc.message) from exc
     if result.duplicate_of is not None:
@@ -123,8 +129,8 @@ def list_receipts(q: str | None = Query(default=None, max_length=100),
                   date_from: date | None = None, date_to: date | None = None,
                   duplicates_only: bool = False,
                   limit: int = Query(default=25, ge=1, le=100), offset: int = Query(default=0, ge=0),
-                  db: Session = Depends(get_db)):
-    stmt = select(Receipt)
+                  owner: str = Depends(current_owner), db: Session = Depends(get_db)):
+    stmt = select(Receipt).where(Receipt.owner_id == owner)
     if q:
         like = f"%{q.strip()}%"
         stmt = stmt.where(or_(Receipt.merchant.ilike(like), Receipt.original_filename.ilike(like),
@@ -149,20 +155,20 @@ def list_receipts(q: str | None = Query(default=None, max_length=100),
 
 
 @router.get("/review-queue")
-def review_queue(db: Session = Depends(get_db)):
-    rows = db.scalars(select(Receipt).where(Receipt.status == ReceiptStatus.needs_review.value)
+def review_queue(owner: str = Depends(current_owner), db: Session = Depends(get_db)):
+    rows = db.scalars(select(Receipt).where(Receipt.owner_id == owner, Receipt.status == ReceiptStatus.needs_review.value)
                       .order_by(Receipt.created_at)).all()
     return {"items": [s.summary(r) for r in rows], "total": len(rows)}
 
 
 @router.get("/receipts/{receipt_id}", response_model=s.ReceiptDetail)
-def get_receipt(receipt_id: str, db: Session = Depends(get_db)):
-    return _detail(db, _load(db, receipt_id))
+def get_receipt(receipt_id: str, owner: str = Depends(current_owner), db: Session = Depends(get_db)):
+    return _detail(db, _load(db, receipt_id, owner))
 
 
 @router.get("/receipts/{receipt_id}/file")
-def get_receipt_file(receipt_id: str, db: Session = Depends(get_db)):
-    receipt = _load(db, receipt_id)
+def get_receipt_file(receipt_id: str, owner: str = Depends(current_owner), db: Session = Depends(get_db)):
+    receipt = _load(db, receipt_id, owner)
     try:
         content = get_storage(receipt.storage_backend).load(db, receipt.storage_key)
     except StorageError as exc:
@@ -173,39 +179,39 @@ def get_receipt_file(receipt_id: str, db: Session = Depends(get_db)):
 
 
 @router.patch("/receipts/{receipt_id}/fields/{name}", response_model=s.ReceiptDetail)
-def patch_field(receipt_id: str, name: str, body: s.FieldPatch, db: Session = Depends(get_db)):
-    return _act(db, receipt_id, lambda r: review.correct_field(db, r, name, body.value, body.note))
+def patch_field(receipt_id: str, name: str, body: s.FieldPatch, owner: str = Depends(current_owner), db: Session = Depends(get_db)):
+    return _act(db, receipt_id, owner, lambda r: review.correct_field(db, r, name, body.value, body.note))
 
 
 @router.post("/receipts/{receipt_id}/fields/{name}/confirm", response_model=s.ReceiptDetail)
-def confirm_field(receipt_id: str, name: str, db: Session = Depends(get_db)):
-    return _act(db, receipt_id, lambda r: review.confirm_field(db, r, name))
+def confirm_field(receipt_id: str, name: str, owner: str = Depends(current_owner), db: Session = Depends(get_db)):
+    return _act(db, receipt_id, owner, lambda r: review.confirm_field(db, r, name))
 
 
 @router.put("/receipts/{receipt_id}/line-items", response_model=s.ReceiptDetail)
-def put_line_items(receipt_id: str, body: s.LineItemsPut, db: Session = Depends(get_db)):
+def put_line_items(receipt_id: str, body: s.LineItemsPut, owner: str = Depends(current_owner), db: Session = Depends(get_db)):
     items = [item.model_dump() for item in body.items]
-    return _act(db, receipt_id, lambda r: review.replace_line_items(db, r, items, body.note))
+    return _act(db, receipt_id, owner, lambda r: review.replace_line_items(db, r, items, body.note))
 
 
 @router.post("/receipts/{receipt_id}/duplicate", response_model=s.ReceiptDetail)
-def resolve_duplicate(receipt_id: str, body: s.DuplicateResolutionIn, db: Session = Depends(get_db)):
-    return _act(db, receipt_id, lambda r: review.resolve_duplicate(db, r, body.resolution, body.note))
+def resolve_duplicate(receipt_id: str, body: s.DuplicateResolutionIn, owner: str = Depends(current_owner), db: Session = Depends(get_db)):
+    return _act(db, receipt_id, owner, lambda r: review.resolve_duplicate(db, r, body.resolution, body.note))
 
 
 @router.post("/receipts/{receipt_id}/approve", response_model=s.ReceiptDetail)
-def approve(receipt_id: str, body: s.NoteIn, db: Session = Depends(get_db)):
-    return _act(db, receipt_id, lambda r: review.approve(db, r, body.note))
+def approve(receipt_id: str, body: s.NoteIn, owner: str = Depends(current_owner), db: Session = Depends(get_db)):
+    return _act(db, receipt_id, owner, lambda r: review.approve(db, r, body.note))
 
 
 @router.post("/receipts/{receipt_id}/reject", response_model=s.ReceiptDetail)
-def reject(receipt_id: str, body: s.NoteIn, db: Session = Depends(get_db)):
-    return _act(db, receipt_id, lambda r: review.reject(db, r, body.note))
+def reject(receipt_id: str, body: s.NoteIn, owner: str = Depends(current_owner), db: Session = Depends(get_db)):
+    return _act(db, receipt_id, owner, lambda r: review.reject(db, r, body.note))
 
 
 @router.post("/receipts/{receipt_id}/reprocess", response_model=s.ReceiptDetail)
-def reprocess(receipt_id: str, body: s.NoteIn, db: Session = Depends(get_db)):
-    return _act(db, receipt_id, lambda r: review.reprocess(db, r, body.note))
+def reprocess(receipt_id: str, body: s.NoteIn, owner: str = Depends(current_owner), db: Session = Depends(get_db)):
+    return _act(db, receipt_id, owner, lambda r: review.reprocess(db, r, body.note))
 
 
 def _month_bounds(month: str) -> tuple[date, date]:
@@ -217,8 +223,8 @@ def _month_bounds(month: str) -> tuple[date, date]:
     return start, end
 
 
-def _expense_query(month: str | None, category: str | None):
-    stmt = select(Expense)
+def _expense_query(owner: str, month: str | None, category: str | None):
+    stmt = select(Expense).join(Receipt, Receipt.id == Expense.receipt_id).where(Receipt.owner_id == owner)
     if month:
         start, end = _month_bounds(month)
         stmt = stmt.where(Expense.expense_date >= start, Expense.expense_date < end)
@@ -228,15 +234,17 @@ def _expense_query(month: str | None, category: str | None):
 
 
 @router.get("/expenses")
-def list_expenses(month: str | None = None, category: str | None = None, db: Session = Depends(get_db)):
-    rows = db.scalars(_expense_query(month, category)).all()
+def list_expenses(month: str | None = None, category: str | None = None, owner: str = Depends(current_owner),
+                  db: Session = Depends(get_db)):
+    rows = db.scalars(_expense_query(owner, month, category)).all()
     totals: dict[tuple[str, str], int] = defaultdict(int)
     by_currency: dict[str, int] = defaultdict(int)
     for row in rows:
         signed = -row.total_minor if row.kind == "refund" else row.total_minor
         totals[(row.currency, row.category)] += signed
         by_currency[row.currency] += signed
-    months = db.execute(select(Expense.expense_date)).scalars().all()
+    months = db.execute(select(Expense.expense_date).join(Receipt, Receipt.id == Expense.receipt_id)
+                        .where(Receipt.owner_id == owner)).scalars().all()
     return {
         "items": [s.expense_out(r) for r in rows],
         "totals_by_category": [{"currency": c, "category": cat, "total_minor": v}
@@ -247,8 +255,9 @@ def list_expenses(month: str | None = None, category: str | None = None, db: Ses
 
 
 @router.get("/expenses/export.csv")
-def export_expenses(month: str | None = None, category: str | None = None, db: Session = Depends(get_db)):
-    rows = db.scalars(_expense_query(month, category)).all()
+def export_expenses(month: str | None = None, category: str | None = None, owner: str = Depends(current_owner),
+                    db: Session = Depends(get_db)):
+    rows = db.scalars(_expense_query(owner, month, category)).all()
     buffer = io.StringIO()
     writer = csv.writer(buffer)
     writer.writerow(["date", "merchant", "category", "kind", "currency", "total", "tax", "approved_by", "receipt_id"])
@@ -274,10 +283,12 @@ def _percentile(values: list[int], p: float) -> int | None:
 
 
 @router.get("/model-calls")
-def model_calls(limit: int = Query(default=50, ge=1, le=200), db: Session = Depends(get_db)):
-    recent = db.scalars(select(ModelCall).order_by(ModelCall.created_at.desc()).limit(limit)).all()
+def model_calls(limit: int = Query(default=50, ge=1, le=200), owner: str = Depends(current_owner),
+                db: Session = Depends(get_db)):
+    mine = select(ModelCall).join(Receipt, Receipt.id == ModelCall.receipt_id).where(Receipt.owner_id == owner)
+    recent = db.scalars(mine.order_by(ModelCall.created_at.desc()).limit(limit)).all()
     since = datetime.now(timezone.utc) - timedelta(days=30)
-    window = db.scalars(select(ModelCall).where(ModelCall.created_at >= since)).all()
+    window = db.scalars(mine.where(ModelCall.created_at >= since)).all()
     ok = [c for c in window if c.status == "success"]
     errors: dict[str, int] = defaultdict(int)
     for c in window:
@@ -301,9 +312,10 @@ def model_calls(limit: int = Query(default=50, ge=1, le=200), db: Session = Depe
 
 
 @router.get("/dashboard")
-def dashboard(db: Session = Depends(get_db)):
-    counts = dict(db.execute(select(Receipt.status, func.count()).group_by(Receipt.status)).all())
-    expenses = db.scalars(select(Expense)).all()
+def dashboard(owner: str = Depends(current_owner), db: Session = Depends(get_db)):
+    counts = dict(db.execute(select(Receipt.status, func.count()).where(Receipt.owner_id == owner)
+                             .group_by(Receipt.status)).all())
+    expenses = db.scalars(_expense_query(owner, None, None)).all()
     today = date.today()
     month_start = today.replace(day=1)
     approved: dict[str, dict[str, int]] = defaultdict(lambda: {"all_time_minor": 0, "this_month_minor": 0, "count": 0})
@@ -317,11 +329,14 @@ def dashboard(db: Session = Depends(get_db)):
             bucket["this_month_minor"] += signed
         monthly[(e.expense_date.strftime("%Y-%m"), e.currency)] += signed
     pending = db.execute(select(Receipt.currency, func.sum(Receipt.total_minor), func.count())
-                         .where(Receipt.status == ReceiptStatus.needs_review.value, Receipt.currency.is_not(None),
+                         .where(Receipt.owner_id == owner, Receipt.status == ReceiptStatus.needs_review.value,
+                                Receipt.currency.is_not(None),
                                 Receipt.total_minor.is_not(None)).group_by(Receipt.currency)).all()
-    recent_receipts = db.scalars(select(Receipt).order_by(Receipt.updated_at.desc()).limit(8)).all()
+    recent_receipts = db.scalars(select(Receipt).where(Receipt.owner_id == owner)
+                                 .order_by(Receipt.updated_at.desc()).limit(8)).all()
     recent_decisions = db.execute(select(ReviewDecision, Receipt.merchant, Receipt.original_filename)
                                   .join(Receipt, Receipt.id == ReviewDecision.receipt_id)
+                                  .where(Receipt.owner_id == owner)
                                   .order_by(ReviewDecision.created_at.desc()).limit(8)).all()
     activity = [{"kind": "decision", "decision": d.decision, "receipt_id": str(d.receipt_id),
                  "label": merchant or filename, "note": d.note, "at": d.created_at}
